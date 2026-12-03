@@ -262,7 +262,7 @@
 // 연결 (확장 프로그램과 같은 방식/같은 신호를 써서 같은 방에 들어갈 수 있음)
 // =====================================================================
 const NET = (() => {
-  const PREFIX = 'ottsync-v1-', MAX_MEMBERS = 8, PING_MS = 4000, DEAD_MS = 15000, RETRY_MS = 3000, RETRY_FOR_MS = 5 * 60 * 1000;
+  const PREFIX = 'ottsync-v1-', MAX_MEMBERS = 15, PING_MS = 4000, DEAD_MS = 15000, RETRY_MS = 3000, RETRY_FOR_MS = 5 * 60 * 1000;
   let peer = null, role = null, code = null, state = 'idle', myName = '익명';
   const guests = new Map(), dropped = new Map();
   let hostConn = null, hostName = null, hostSeen = 0, roster = [];
@@ -280,7 +280,10 @@ const NET = (() => {
     const myId = peer && peer.id;
     return roster.filter((m) => m.id !== myId).map((m) => ({ name: m.name, host: !!m.host }));
   }
-  const statusObj = () => ({ state, role, code, myName, members: members(), max: MAX_MEMBERS });
+  // 방장만 조작하기: 켜져 있으면 참여자의 재생/정지/이동/영상 열기는 방장이 전달하지 않음
+  let lockOn = false;
+  const LOCKED_TYPES = new Set(['play', 'pause', 'seek', 'state', 'countdown', 'nav']);
+  const statusObj = () => ({ state, role, code, myName, members: members(), max: MAX_MEMBERS, lock: lockOn });
   const report = () => { try { api.onStatus(statusObj()); } catch (e) { console.error(e); } };
   function sysMsg(text, broadcast, exceptId) {
     const entry = { sys: true, text, ts: Date.now() };
@@ -312,6 +315,7 @@ const NET = (() => {
       guests.set(id, { conn: c, name: prev ? prev.name : '', lastSeen: Date.now(), hello: prev ? prev.hello : false, returning: !!prev });
       safeSend(c, { type: '_hello', name: myName, host: true });
       if (playlist) safeSend(c, { type: 'pl_set', ...playlist, nav: false });
+      if (lockOn) safeSend(c, { type: 'lock', on: true });
       safeSend(c, { type: '_history', log: chatLog.slice(-60) });
     });
     c.on('data', (d) => {
@@ -335,6 +339,9 @@ const NET = (() => {
       }
       if (d.type === '_bye') { dropGuest(id, 'left'); return; }
       if (!g.hello) return;
+      if (d.type === 'lock') return;
+      if (lockOn && LOCKED_TYPES.has(d.type)) return;
+      if (d.type === 'pausereq') { d.by = g.name; toApp(d); return; }
       handleData(d);
       sendGuests(d, id);
     });
@@ -423,6 +430,7 @@ const NET = (() => {
         return;
       }
       if (d.type === '_handover') { onHandover(d); return; }
+      if (d.type === 'lock') { lockOn = !!d.on; report(); }
       if (d.type === '_sys') { pushLog({ sys: true, text: String(d.text || '').slice(0, 200), ts: d.ts || Date.now() }); toApp({ type: '_sys', text: d.text, ts: d.ts }); return; }
       if (d.type === '_bye') { hostConn = null; stopRetry(); state = 'disconnected'; sysMsg('방장 ' + (hostName || '') + '님이 방을 닫았어요'); roster = []; report(); return; }
       handleData(d);
@@ -453,6 +461,7 @@ const NET = (() => {
       for (const e of d.log.slice(-200)) if (e && typeof e === 'object') chatLog.push(e.sys ? e : { ...e, mine: e.name === myName && !!e.name });
     }
     if (d.playlist && Array.isArray(d.playlist.items)) playlist = { items: d.playlist.items, cur: d.playlist.cur, auto: d.playlist.auto };
+    lockOn = !!d.lock;
     const c = hostConn; hostConn = null; stopRetry();
     if (c) { try { c.close(); } catch (e) {} }
     try { if (peer) peer.destroy(); } catch (e) {}
@@ -496,7 +505,7 @@ const NET = (() => {
     return new Promise((resolve) => {
       let done = false;
       const finish = (r) => { if (!done) { done = true; resolve(r); } };
-      myName = name || '익명'; role = 'guest'; code = joinCode; roomFull = false; leaving = false; everJoined = false;
+      myName = name || '익명'; role = 'guest'; code = joinCode; roomFull = false; lockOn = false; leaving = false; everJoined = false;
       peer = new Peer({ debug: 0 });
       wireGuestPeer();
       state = 'connecting'; joinFinish = finish;
@@ -514,6 +523,8 @@ const NET = (() => {
   }, PING_MS);
 
   function send(d) {
+    if (role === 'guest' && lockOn && LOCKED_TYPES.has(d.type)) return false;
+    if (d.type === 'lock') return false;
     if (d.type === 'pl_set') keepPl(d);
     if (d.type === 'chat') pushLog({ name: myName, text: d.text, ts: d.ts, mine: true, reply: cleanR(d.reply) });
     let delivered;
@@ -532,7 +543,7 @@ const NET = (() => {
     if (g && g.hello && g.conn && g.conn.open) {
       // 방장 넘기기: 대화 기록과 재생목록을 함께 넘기고 나만 나감
       const log = chatLog.slice(-120).map((e) => { const x = { ...e }; delete x.mine; return x; });
-      sendGuests({ type: '_handover', to: handoverTo, toName: g.name, log, playlist });
+      sendGuests({ type: '_handover', to: handoverTo, toName: g.name, log, playlist, lock: lockOn });
       wait = 600;
     } else if (role === 'host') sendGuests({ type: '_bye' }); else safeSend(hostConn, { type: '_bye' });
     setTimeout(() => { try { peer && peer.destroy(); } catch (e) {} peer = null; guests.clear(); hostConn = null; roster = []; chatLog.length = 0; playlist = null; state = 'idle'; role = null; code = null; report(); }, wait);
@@ -848,6 +859,7 @@ setInterval(() => {
 
 // ---------------- 다른 서비스(앱으로 보는 영상) 조작 ----------------
 function helperSend(type, t, paused, label) {
+  if (locked()) { toast('🔒 지금은 방장만 재생·정지·이동할 수 있어요'); return; }
   if (!rv) return;
   setRef(t, paused, me());
   NET.send(type === 'seek'
@@ -963,9 +975,18 @@ $('tapStart').onclick = () => {
   try { if (ref) player.seekTo(refTime(), true); player.playVideo(); } catch (e) {}
 };
 
+// 방장만 조작하기: 참여자가 직접 조작하면 보내지 않고 방장 화면 상태로 되돌림
+const locked = () => !!st.lock && st.role === 'guest' && connected();
+let lockToastAt = 0;
+function lockedBack() {
+  leader = false;
+  if (now() - lockToastAt > 4000) { lockToastAt = now(); toast('🔒 지금은 방장만 재생·정지·이동할 수 있어요'); }
+  setTimeout(() => { if (ref && player && ytReady) { freshPlayer = true; applyRefToPlayer(true); } }, 150);
+}
 function onYTState(e) {
   if (e.data === 1) { $('tapStart').hidden = true; needTap = false; }
   if (now() < quietUntil) return;
+  if (e.data === 1 && locked()) { lockedBack(); return; }
   if (e.data === 1) {           // 재생
     const t = ytTime(); leader = true; setRef(t, false, me());
     NET.send({ type: 'play', time: t, vid: ytVid(), label: '▶ ' + me() + '님이 재생했어요 (' + fmt(t) + ')' });
@@ -976,6 +997,7 @@ function onYTState(e) {
     setTimeout(() => {
       if (awayAt >= at - 800 || document.hidden || now() < quietUntil) return;
       if (!ytPaused()) return;
+      if (locked()) { lockedBack(); return; }
       leader = true; setRef(t, true, me());
       NET.send({ type: 'pause', time: t, vid: ytVid(), label: '⏸ ' + me() + '님이 일시정지했어요 (' + fmt(t) + ')' });
     }, 700);
@@ -993,6 +1015,7 @@ setInterval(() => {
   if (state === 3) return; // 버퍼링
   const expected = prev.paused ? prev.t : prev.t + (cur.at - prev.at) / 1000;
   if (Math.abs(cur.t - expected) > DRIFT) {
+    if (locked()) { lockedBack(); return; }
     leader = true; setRef(cur.t, cur.paused, me());
     NET.send({ type: 'seek', time: cur.t, paused: cur.paused, vid: ytVid(),
       label: (cur.t >= expected ? '⏩ ' : '⏪ ') + me() + '님이 ' + fmtDelta(cur.t - expected) + ' ' + (cur.t >= expected ? '앞으로' : '뒤로') + ' 이동했어요 (' + fmt(expected) + ' → ' + fmt(cur.t) + ')' });
@@ -1000,6 +1023,7 @@ setInterval(() => {
 }, 250);
 // 내가 기준이면 3초마다 위치를 알려 줌 (다른 사람들이 맞춤)
 setInterval(() => {
+  if (locked()) leader = false;
   if (!connected() || !leader || !isYT() || !player || !ytReady || needTap || awayNow()) return;
   NET.send({ type: 'state', time: ytTime(), paused: ytPaused(), vid: ytVid(), by: me() });
 }, 3000);
@@ -1022,6 +1046,7 @@ async function fetchTitle(id) {
   return null;
 }
 async function openYouTube(id, title) {
+  if (locked()) { toast('🔒 지금은 방장만 영상을 바꿀 수 있어요'); return; }
   const vid = 'yt:' + id, url = 'https://www.youtube.com/watch?v=' + id;
   setRoomVideo(vid, url, title || '');
   setRef(0, false, me()); leader = true;
@@ -1089,6 +1114,14 @@ NET.onData = (d) => {
       return;
     case 'chat': addLine({ name: d.name, text: String(d.text || ''), ts: d.ts, reply: cleanReply(d.reply) }); return;
     case 'pl_set': renderPlaylist(); return;
+    case 'lock': renderTop(); if (d.on && st.role === 'guest') leader = false; return;
+    case 'pausereq': {
+      const who = d.by || '참여자';
+      addLine({ sys: true, text: '✋ ' + who + '님이 멈춤을 요청했어요', ts: Date.now() });
+      toast('✋ ' + who + '님이 멈춤을 요청했어요');
+      vibrate(80);
+      return;
+    }
     case 'presence':
       if (d.by) peerAct[d.by] = { label: d.watching ? (siteLabel(d.site) + ' 시청 중') : (siteLabel(d.site) + ' 둘러보는 중') };
       if (d.label) { addLine({ sys: true, text: d.label }); }
