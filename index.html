@@ -107,6 +107,12 @@
   .msg.mine { align-self: flex-end; text-align: right; }
   .msg.mine .b { background: var(--amber); color: var(--amber-ink); border-radius: 16px 16px 5px 16px; text-align: left; }
   .msg.grp { margin-bottom: -4px; }
+  /* 사진 */
+  .msg .b img.pic { display: block; max-width: 100%; max-height: 260px; border-radius: 10px; margin: 2px 0; }
+  .msg .b img.pic + .tx { display: block; margin-top: 4px; }
+  .lightbox { position: fixed; inset: 0; z-index: 70; background: rgba(8,9,20,.94); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .lightbox[hidden] { display: none; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; }
   /* 방장 넘기기 */
   .leavedlg { position: fixed; inset: 0; z-index: 60; background: rgba(8,9,20,.7); display: flex; align-items: flex-end; justify-content: center; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
   .leavedlg[hidden] { display: none; }
@@ -212,6 +218,7 @@
       <div class="btns"><button id="renameBtn">이름 바꾸기</button><button id="leaveBtn" class="danger">방에서 나가기</button></div>
     </div>
     <div id="leaveDlg" class="leavedlg" hidden><div class="card"></div></div>
+    <div id="lightbox" class="lightbox" hidden><img alt="사진"></div>
   </header>
 
   <div class="main">
@@ -274,7 +281,12 @@ const NET = (() => {
   const keepPl = (d) => { playlist = { items: d.items || [], cur: d.cur, auto: d.auto }; };
   const cleanR = (r) => (r && typeof r === 'object' && r.k) ? { k: String(r.k).slice(0, 200), name: String(r.name || '').slice(0, 20), text: String(r.text || '').slice(0, 100) } : undefined;
   let logSeq = 0;
-  const pushLog = (e) => { e._n = ++logSeq; chatLog.push(e); if (chatLog.length > 200) chatLog.shift(); };
+  const pushLog = (e) => {
+    e._n = ++logSeq; chatLog.push(e); if (chatLog.length > 200) chatLog.shift();
+    if (e.img) { let n = 0; for (let i = chatLog.length - 1; i >= 0; i--) if (chatLog[i].img && ++n > 20) chatLog[i] = { ...chatLog[i], img: undefined, text: chatLog[i].text || '📷 사진' }; }
+  };
+  const cleanI = (v) => typeof v === 'string' && v.length < 700000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : undefined;
+  const lightLog = (list) => { let keep = 6; return list.slice().reverse().map((e) => (e.img && keep-- <= 0) ? { ...e, img: undefined, text: e.text || '📷 사진' } : e).reverse(); };
   const toApp = (d) => { try { api.onData(d); } catch (e) { console.error(e); } };
   function members() {
     if (role === 'host') return [...guests].filter(([, g]) => g.hello).map(([id, g]) => ({ id, name: g.name, host: false, mobile: !!g.mobile }));
@@ -303,7 +315,7 @@ const NET = (() => {
   function handleData(d) {
     if (d.type === 'pl_set') keepPl(d);
     if (d.label && ['play', 'pause', 'seek', 'nav', 'presence', 'ad', 'countdown'].includes(d.type)) pushLog({ sys: true, text: String(d.label).slice(0, 200), ts: Date.now() });
-    if (d.type === 'chat') pushLog({ name: String(d.name || '').slice(0, 20), text: String(d.text || '').slice(0, 300), ts: d.ts || Date.now(), reply: cleanR(d.reply) });
+    if (d.type === 'chat') pushLog({ name: String(d.name || '').slice(0, 20), text: String(d.text || '').slice(0, 300), ts: d.ts || Date.now(), reply: cleanR(d.reply), img: cleanI(d.img) });
     toApp(d);
   }
   // ---- 방장 ----
@@ -331,7 +343,7 @@ const NET = (() => {
         if (!was) {
           if (!firstJoin.has(name)) firstJoin.set(name, logSeq);
           const since = firstJoin.get(name);
-          safeSend(c, { type: '_history', log: chatLog.filter((e) => (e._n || 0) > since).slice(-60) });
+          safeSend(c, { type: '_history', log: lightLog(chatLog.filter((e) => (e._n || 0) > since).slice(-60)) });
         }
         const back = (g.returning && old === name) || dropped.get(id) === name;
         dropped.delete(id);
@@ -533,7 +545,7 @@ const NET = (() => {
     if (role === 'guest' && lockOn && LOCKED_TYPES.has(d.type)) return false;
     if (d.type === 'lock') return false;
     if (d.type === 'pl_set') keepPl(d);
-    if (d.type === 'chat') pushLog({ name: myName, text: d.text, ts: d.ts, mine: true, reply: cleanR(d.reply) });
+    if (d.type === 'chat') pushLog({ name: myName, text: d.text, ts: d.ts, mine: true, reply: cleanR(d.reply), img: cleanI(d.img) });
     let delivered;
     if (role === 'host') delivered = sendGuests(d) > 0;
     else {
@@ -719,7 +731,14 @@ function addLine(e) {
       qd.addEventListener('click', (ev) => { ev.stopPropagation(); jumpTo(rq.k); });
       b.append(qd);
     }
-    b.append(e.text);
+    const pic = cleanI(e.img);
+    if (pic) {
+      const im = document.createElement('img'); im.className = 'pic'; im.src = pic; im.alt = '사진';
+      im.addEventListener('click', (ev) => { ev.stopPropagation(); const lb = $('lightbox'); lb.querySelector('img').src = pic; lb.hidden = false; });
+      im.addEventListener('load', () => { const c = $('chat'); if (c.scrollHeight - c.scrollTop - c.clientHeight < 300) c.scrollTop = c.scrollHeight; });
+      b.append(im);
+      if (e.text) { const tx = document.createElement('span'); tx.className = 'tx'; tx.textContent = e.text; b.append(tx); }
+    } else b.append(e.text);
     const rp = document.createElement('button'); rp.type = 'button'; rp.className = 'rp'; rp.textContent = '↳'; rp.setAttribute('aria-label', '답장');
     noSteal(rp);
     rp.addEventListener('click', (ev) => { ev.stopPropagation(); setReply(e); });
@@ -738,6 +757,7 @@ function addLine(e) {
   while (list.children.length > 300) list.firstChild.remove();
   if (near || e.mine) list.scrollTop = list.scrollHeight;
 }
+const cleanI = (v) => typeof v === 'string' && v.length < 700000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : undefined;
 // ---------- 답장(인용) ----------
 // 메시지 구분값: 보낸 사람 + 보낸 시각 + 내용 앞부분 (확장 프로그램과 같은 규칙이라 서로 가리킬 수 있음)
 const msgKey = (e) => (e.name || '') + '|' + (e.ts || 0) + '|' + String(e.text || '').slice(0, 24);
@@ -765,6 +785,7 @@ function setReply(e) {
 function clearReply() { replyTo = null; $('replybar').hidden = true; }
 noSteal($('replyX'));
 $('replyX').onclick = clearReply;
+$('lightbox').onclick = () => { $('lightbox').hidden = true; };
 function jumpTo(k) {
   const target = [...$('chat').children].find((x) => x.dataset && x.dataset.k === k);
   if (!target) { toast('원래 메시지가 너무 오래돼서 찾을 수 없어요'); return; }
@@ -1118,7 +1139,7 @@ NET.onData = (d) => {
         leader = true;
       }
       return;
-    case 'chat': addLine({ name: d.name, text: String(d.text || ''), ts: d.ts, reply: cleanReply(d.reply) }); return;
+    case 'chat': addLine({ name: d.name, text: String(d.text || ''), ts: d.ts, reply: cleanReply(d.reply), img: cleanI(d.img) }); return;
     case 'pl_set': renderPlaylist(); return;
     case 'lock': renderTop(); if (d.on && st.role === 'guest') leader = false; return;
     case 'pausereq': {
