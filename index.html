@@ -125,6 +125,8 @@
   .leavedlg button.cancel { background: transparent; color: var(--muted); }
   .leavedlg button.pick { text-align: left; }
   /* 답장(인용) */
+  /* 이모지만 보낸 메시지는 크게 */
+  .msg.big .b, .msg.mine.big .b { background: transparent; padding: 0 2px; font-size: 46px; line-height: 1.15; box-shadow: none; }
   .msg .b { position: relative; }
   .msg .rp { position: absolute; top: 50%; margin-top: -15px; right: -38px; width: 30px; height: 30px; border-radius: 50%; border: 0; padding: 0;
     background: var(--panel2); color: var(--text); font-size: 15px; line-height: 30px; text-align: center; display: none; }
@@ -711,13 +713,20 @@ $('ytToggle').onclick = () => { $('tools').hidden = !$('tools').hidden; if (!$('
 
 // ---------------- 채팅 ----------------
 let lastGrp = null;
+// 이모지만 1~3개인 메시지인지 (그러면 크게 보여 줌)
+function emojiOnly(t) {
+  const s = String(t || '').replace(/\s+/g, '');
+  if (!s || s.length > 40) return false;
+  const parts = Array.from(new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(s), (x) => x.segment);
+  return parts.length <= 3 && parts.every((g) => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(g) && !/[\p{L}\p{N}]/u.test(g.replace(/[⃣️]/g, '')) );
+}
 function addLine(e) {
   const list = $('chat');
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   const el = document.createElement('div');
   if (e.sys) { el.className = 'sys'; el.textContent = e.text; lastGrp = null; }
   else {
-    el.className = 'msg' + (e.mine ? ' mine' : '');
+    el.className = 'msg' + (e.mine ? ' mine' : '') + (!e.img && !e.reply && emojiOnly(e.text) ? ' big' : '');
     const n = document.createElement('div'); n.className = 'n'; n.textContent = e.name || '';
     const b = document.createElement('div'); b.className = 'b';
     const rq = cleanReply(e.reply);
