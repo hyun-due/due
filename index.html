@@ -273,7 +273,8 @@ const NET = (() => {
   const api = { onData: () => {}, onStatus: () => {} };
   const keepPl = (d) => { playlist = { items: d.items || [], cur: d.cur, auto: d.auto }; };
   const cleanR = (r) => (r && typeof r === 'object' && r.k) ? { k: String(r.k).slice(0, 200), name: String(r.name || '').slice(0, 20), text: String(r.text || '').slice(0, 100) } : undefined;
-  const pushLog = (e) => { chatLog.push(e); if (chatLog.length > 200) chatLog.shift(); };
+  let logSeq = 0;
+  const pushLog = (e) => { e._n = ++logSeq; chatLog.push(e); if (chatLog.length > 200) chatLog.shift(); };
   const toApp = (d) => { try { api.onData(d); } catch (e) { console.error(e); } };
   function members() {
     if (role === 'host') return [...guests].filter(([, g]) => g.hello).map(([id, g]) => ({ id, name: g.name, host: false }));
@@ -282,6 +283,7 @@ const NET = (() => {
   }
   // 방장만 조작하기: 켜져 있으면 참여자의 재생/정지/이동/영상 열기는 방장이 전달하지 않음
   let lockOn = false;
+  const firstJoin = new Map(); // 이름별로 방에 처음 들어온 시각
   const LOCKED_TYPES = new Set(['play', 'pause', 'seek', 'state', 'countdown', 'nav']);
   const statusObj = () => ({ state, role, code, myName, members: members(), max: MAX_MEMBERS, lock: lockOn });
   const report = () => { try { api.onStatus(statusObj()); } catch (e) { console.error(e); } };
@@ -316,7 +318,6 @@ const NET = (() => {
       safeSend(c, { type: '_hello', name: myName, host: true });
       if (playlist) safeSend(c, { type: 'pl_set', ...playlist, nav: false });
       if (lockOn) safeSend(c, { type: 'lock', on: true });
-      safeSend(c, { type: '_history', log: chatLog.slice(-60) });
     });
     c.on('data', (d) => {
       const g = guests.get(id);
@@ -326,6 +327,12 @@ const NET = (() => {
       if (d.type === '_hello') {
         const name = String(d.name || '익명').slice(0, 20), was = g.hello, old = g.name;
         g.name = name; g.hello = true;
+        // 채팅 기록은 그 사람이 처음 들어온 뒤의 것만 보냄 (나중에 들어온 사람은 이전 대화를 못 봄)
+        if (!was) {
+          if (!firstJoin.has(name)) firstJoin.set(name, logSeq);
+          const since = firstJoin.get(name);
+          safeSend(c, { type: '_history', log: chatLog.filter((e) => (e._n || 0) > since).slice(-60) });
+        }
         const back = (g.returning && old === name) || dropped.get(id) === name;
         dropped.delete(id);
         const quietBack = takeover && Date.now() < takeover.until && takeover.ids.has(id);
@@ -541,9 +548,8 @@ const NET = (() => {
     const g = role === 'host' && handoverTo ? guests.get(handoverTo) : null;
     let wait = 250;
     if (g && g.hello && g.conn && g.conn.open) {
-      // 방장 넘기기: 대화 기록과 재생목록을 함께 넘기고 나만 나감
-      const log = chatLog.slice(-120).map((e) => { const x = { ...e }; delete x.mine; return x; });
-      sendGuests({ type: '_handover', to: handoverTo, toName: g.name, log, playlist, lock: lockOn });
+      // 방장 넘기기: 재생목록을 함께 넘기고 나만 나감
+      sendGuests({ type: '_handover', to: handoverTo, toName: g.name, playlist, lock: lockOn });
       wait = 600;
     } else if (role === 'host') sendGuests({ type: '_bye' }); else safeSend(hostConn, { type: '_bye' });
     setTimeout(() => { try { peer && peer.destroy(); } catch (e) {} peer = null; guests.clear(); hostConn = null; roster = []; chatLog.length = 0; playlist = null; state = 'idle'; role = null; code = null; report(); }, wait);
