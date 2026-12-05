@@ -277,9 +277,9 @@ const NET = (() => {
   const pushLog = (e) => { e._n = ++logSeq; chatLog.push(e); if (chatLog.length > 200) chatLog.shift(); };
   const toApp = (d) => { try { api.onData(d); } catch (e) { console.error(e); } };
   function members() {
-    if (role === 'host') return [...guests].filter(([, g]) => g.hello).map(([id, g]) => ({ id, name: g.name, host: false }));
+    if (role === 'host') return [...guests].filter(([, g]) => g.hello).map(([id, g]) => ({ id, name: g.name, host: false, mobile: !!g.mobile }));
     const myId = peer && peer.id;
-    return roster.filter((m) => m.id !== myId).map((m) => ({ name: m.name, host: !!m.host }));
+    return roster.filter((m) => m.id !== myId).map((m) => ({ name: m.name, host: !!m.host, mobile: !!m.mobile }));
   }
   // 방장만 조작하기: 켜져 있으면 참여자의 재생/정지/이동/영상 열기는 방장이 전달하지 않음
   let lockOn = false;
@@ -296,8 +296,8 @@ const NET = (() => {
   function safeSend(c, d) { if (c && c.open) { try { c.send(d); return true; } catch (e) {} } return false; }
   function sendGuests(d, exceptId) { let n = 0; for (const [id, g] of guests) if (id !== exceptId && g.hello && safeSend(g.conn, d)) n++; return n; }
   function broadcastRoster() {
-    const list = [{ id: peer && peer.id, name: myName, host: true }];
-    for (const [id, g] of guests) if (g.hello) list.push({ id, name: g.name, host: false });
+    const list = [{ id: peer && peer.id, name: myName, host: true, mobile: true }];
+    for (const [id, g] of guests) if (g.hello) list.push({ id, name: g.name, host: false, mobile: !!g.mobile });
     sendGuests({ type: '_roster', members: list });
   }
   function handleData(d) {
@@ -315,7 +315,7 @@ const NET = (() => {
       const prev = guests.get(id);
       if (prev && prev.conn !== c) { try { prev.conn.close(); } catch (e) {} }
       guests.set(id, { conn: c, name: prev ? prev.name : '', lastSeen: Date.now(), hello: prev ? prev.hello : false, returning: !!prev });
-      safeSend(c, { type: '_hello', name: myName, host: true });
+      safeSend(c, { type: '_hello', name: myName, host: true, mobile: true });
       if (playlist) safeSend(c, { type: 'pl_set', ...playlist, nav: false });
       if (lockOn) safeSend(c, { type: 'lock', on: true });
     });
@@ -326,7 +326,7 @@ const NET = (() => {
       if (!d || typeof d !== 'object' || d.type === '_ping') return;
       if (d.type === '_hello') {
         const name = String(d.name || '익명').slice(0, 20), was = g.hello, old = g.name;
-        g.name = name; g.hello = true;
+        g.name = name; g.hello = true; g.mobile = !!d.mobile; // 휴대폰으로 들어온 사람 표시용
         // 채팅 기록은 그 사람이 처음 들어온 뒤의 것만 보냄 (나중에 들어온 사람은 이전 대화를 못 봄)
         if (!was) {
           if (!firstJoin.has(name)) firstJoin.set(name, logSeq);
@@ -403,7 +403,7 @@ const NET = (() => {
     c.on('open', () => {
       if (hostConn !== c) return;
       hostSeen = Date.now(); stopRetry();
-      c.send({ type: '_hello', name: myName });
+      c.send({ type: '_hello', name: myName, mobile: true });
       while (pending.length && c.open) safeSend(c, pending.shift());
       state = 'connected'; report();
     });
@@ -556,8 +556,8 @@ const NET = (() => {
   }
   function setName(n) {
     myName = n || '익명';
-    if (role === 'host') { sendGuests({ type: '_hello', name: myName, host: true }); broadcastRoster(); }
-    else safeSend(hostConn, { type: '_hello', name: myName });
+    if (role === 'host') { sendGuests({ type: '_hello', name: myName, host: true, mobile: true }); broadcastRoster(); }
+    else safeSend(hostConn, { type: '_hello', name: myName, mobile: true });
     report();
   }
   // 휴대폰에서 다른 앱을 보다 돌아오면 바로 다시 연결
@@ -649,7 +649,7 @@ function renderTop() {
   row((st.role === 'host' ? '👑 ' : '') + me() + ' (나 · 📱)', '', 'me');
   for (const m of others) {
     const a = peerAct[m.name];
-    row((m.host ? '👑 ' : '') + m.name, a ? (a.label || '') : '');
+    row((m.host ? '👑 ' : '') + m.name + (m.mobile ? ' 📱' : ''), a && a.label ? a.label : (m.mobile ? '휴대폰 접속' : ''));
   }
   if (!others.length) row(s === 'waiting' ? '친구 기다리는 중…' : s === 'reconnecting' ? '다시 연결하는 중…' : '연결 대기', '');
 }
